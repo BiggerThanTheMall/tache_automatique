@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.0
+// @version      11.3.1
 // @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.0';
+    const VERSION = '11.3.1';
     const DEBUG = true;
 
     const CONFIG_ETATS = {
@@ -134,9 +134,7 @@
             String(value)
                 .match(/\d+/);
 
-        return match
-            ? match[0]
-            : '';
+        return match && /[1-9]/.test(match[0]) ? match[0] : '';
     }
 
     function normalizeEstimateId(value) {
@@ -987,108 +985,45 @@
                 estimateId
             );
 
-        const selectors = [
-            `#element_toggle_estimate_${CSS.escape(id)}`,
+        const marker = root.querySelector(`#element_toggle_estimate_${CSS.escape(id)}`)
+            || root.querySelector(`[data-estimate-id="${CSS.escape(id)}"]`)
+            || root.querySelector(`[value="EstimateData:${CSS.escape(id)}"]`);
+        if (marker) return marker;
 
-            `[data-estimate-id="${CSS.escape(id)}"]`,
-
-            `a[href*="estimate_id=${encodeURIComponent(id)}"]`,
-
-            `a[href*="id_estimate=${encodeURIComponent(id)}"]`,
-
-            `[value="EstimateData:${CSS.escape(id)}"]`
-        ];
-
-        for (
-            const selector
-            of selectors
-        ) {
-            try {
-                const found =
-                    root.querySelector(
-                        selector
-                    );
-
-                if (
-                    found
-                ) {
-                    return found;
-                }
-
-            } catch (_) {
-                // Ignoré.
+        for (const link of root.querySelectorAll('a[href*="estimate_id="], a[href*="id_estimate="]')) {
+            if (getParamFromUrl(link.href, 'estimate_id') === id || getParamFromUrl(link.href, 'id_estimate') === id) {
+                return link;
             }
         }
 
         return null;
     }
 
-    function findEstimateContainerInRoot(
-        root,
-        estimateId
-    ) {
-        const anchor =
-            findEstimateAnchorInRoot(
-                root,
-                estimateId
-            );
-
-        if (
-            !anchor
-        ) {
-            return null;
+    function estimateIdsInContainer(node) {
+        const ids = collectEstimateIdsFromRoot(node);
+        for (const marker of node.querySelectorAll('[data-estimate-id]')) {
+            addValidEstimateId(ids, marker.getAttribute('data-estimate-id'));
         }
+        return ids;
+    }
 
-        let node =
-            anchor;
+    function findEstimateContainerInRoot(root, estimateId) {
+        const anchor = findEstimateAnchorInRoot(root, estimateId);
+        if (!anchor) return null;
 
-        let depth =
-            0;
-
-        while (
-            node &&
-            depth < 12
-        ) {
-            const text =
-                normalizeText(
-                    node.textContent || ''
-                );
-
-            const hasReferentField =
-                Boolean(
-                    node.querySelector?.(
-                        '[name="estimate[referent_user_id]"], [name="referent_user_id"], [name*="referent_user_id"]'
-                    )
-                );
-
-            if (
-                hasReferentField ||
-                text.includes(
-                    'referent'
-                )
-            ) {
+        const fallback = anchor.closest(
+            'tr, li, .card, .panel, .box, .well, [data-estimate-id], [class*="estimate"], [id*="estimate"], [class*="devis"], [id*="devis"]'
+        ) || anchor.parentElement || anchor;
+        const roleField = '[name*="referent_user_id"], [name*="binome_user_id"], [data-referent-user-id], [data-binome-user-id]';
+        for (let node = anchor; node && node !== root.body; node = node.parentElement) {
+            const text = normalizeText(node.textContent);
+            if (node.querySelector(roleField) || text.includes('referent') || text.includes('binome')) {
+                const ids = estimateIdsInContainer(node);
+                if ([...ids].some(id => id !== estimateId)) break;
                 return node;
             }
-
-            node =
-                node.parentElement;
-
-            depth++;
         }
-
-        return (
-            anchor.closest(
-                'tr, li, .card, .panel, .box, .well, [class*="estimate"], [id*="estimate"], [class*="devis"], [id*="devis"]'
-            )
-
-            ||
-
-            anchor.parentElement
-
-            ||
-
-            anchor
-        );
+        return [...estimateIdsInContainer(fallback)].some(id => id !== estimateId) ? anchor : fallback;
     }
 
     function extractUserIdNearRoleDetailed(
@@ -1151,7 +1086,7 @@
                 element.closest(
                     'tr, p, li, .form-group, .control-group, .row'
                 )
-            ].filter(Boolean);
+            ].filter(context => context && root.contains(context));
 
             for (const context of contexts) {
                 let text =
@@ -1271,6 +1206,9 @@
             }
         }
 
+        if (root.querySelector(fieldSelectors.join(','))) {
+            return { userId: '', source: 'champ referent sans utilisateur' };
+        }
         return extractUserIdNearRoleDetailed(
             root,
             ['référent', 'referent'],
@@ -1338,6 +1276,9 @@
             }
         }
 
+        if (root.querySelector(fieldSelectors.join(','))) {
+            return { userId: '', source: 'champ binome sans utilisateur' };
+        }
         return extractUserIdNearRoleDetailed(
             root,
             ['binôme', 'binome'],
@@ -1531,7 +1472,8 @@
 
     async function createTask(
         data,
-        estimateId
+        estimateId,
+        onRequestSent
     ) {
         const config =
             CONFIG_ETATS[
@@ -1697,6 +1639,7 @@
                 `user:${data.userId}`
         });
 
+        onRequestSent?.();
         const response =
             await fetch(
                 'https://courtage.modulr.fr/fr/scripts/Tasks/TasksManage.php',
@@ -2177,278 +2120,27 @@
     function getEstimateIdFromStatusLinkDetailed(
         link
     ) {
-        const url =
-            new URL(
-                link.href,
-                window.location.origin
-            );
-
-        const candidates = [
-            {
-                source:
-                    'URL changement état / estimate_id',
-
-                value:
-                    url.searchParams
-                        .get(
-                            'estimate_id'
-                        )
-            },
-
-            {
-                source:
-                    'URL changement état / id_estimate',
-
-                value:
-                    url.searchParams
-                        .get(
-                            'id_estimate'
-                        )
-            }
-        ];
-
-        const linkOpen =
-            url.searchParams
-                .get(
-                    'open'
-                );
-
-        const linkOpenMatch =
-            String(
-                linkOpen || ''
-            )
-                .match(
-                    /^element_toggle_estimate_(\d+)$/i
-                );
-
-        if (
-            linkOpenMatch
-        ) {
-            candidates.push({
-                source:
-                    'paramètre open du lien',
-
-                value:
-                    linkOpenMatch[1]
-            });
-        }
-
-        let node =
-            link;
-
-        let depth =
-            0;
-
-        while (
-            node &&
-            node !== document.body &&
-            depth < 15
-        ) {
-            const ownMatch =
-                String(
-                    node.id || ''
-                )
-                    .match(
-                        /element_toggle_estimate_(\d+)/i
-                    );
-
-            if (
-                ownMatch
-            ) {
-                candidates.push({
-                    source:
-                        `ID conteneur parent niveau ${depth}`,
-
-                    value:
-                        ownMatch[1]
-                });
-            }
-
-            const hiddenOrLink =
-                node.querySelector?.(
-                    '[id*="element_toggle_estimate_"], a[href*="estimate_id="], a[href*="id_estimate="], [value^="EstimateData:"]'
-                );
-
-            if (
-                hiddenOrLink
-            ) {
-                const idMatch =
-                    String(
-                        hiddenOrLink.id || ''
-                    )
-                        .match(
-                            /element_toggle_estimate_(\d+)/i
-                        );
-
-                if (
-                    idMatch
-                ) {
-                    candidates.push({
-                        source:
-                            `élément devis dans contexte niveau ${depth}`,
-
-                        value:
-                            idMatch[1]
-                    });
-                }
-
-                const valueMatch =
-                    String(
-                        hiddenOrLink.value || ''
-                    )
-                        .match(
-                            /^EstimateData:(\d+)$/i
-                        );
-
-                if (
-                    valueMatch
-                ) {
-                    candidates.push({
-                        source:
-                            `EstimateData dans contexte niveau ${depth}`,
-
-                        value:
-                            valueMatch[1]
-                    });
-                }
-
-                if (
-                    hiddenOrLink.href
-                ) {
-                    candidates.push(
-                        {
-                            source:
-                                `lien contexte niveau ${depth} / estimate_id`,
-
-                            value:
-                                getParamFromUrl(
-                                    hiddenOrLink.href,
-                                    'estimate_id'
-                                )
-                        },
-
-                        {
-                            source:
-                                `lien contexte niveau ${depth} / id_estimate`,
-
-                            value:
-                                getParamFromUrl(
-                                    hiddenOrLink.href,
-                                    'id_estimate'
-                                )
-                        }
-                    );
-                }
-            }
-
-            node =
-                node.parentElement;
-
-            depth++;
-        }
-
-        const currentOpen =
-            getParamFromUrl(
-                window.location.href,
-                'open'
-            );
-
-        const currentOpenMatch =
-            String(
-                currentOpen || ''
-            )
-                .match(
-                    /^element_toggle_estimate_(\d+)$/i
-                );
-
-        if (
-            currentOpenMatch
-        ) {
-            candidates.push({
-                source:
-                    'paramètre open de l’URL actuelle',
-
-                value:
-                    currentOpenMatch[1]
-            });
-        }
-
-        candidates.push(
-            {
-                source:
-                    'URL actuelle / estimate_id',
-
-                value:
-                    getParamFromUrl(
-                        window.location.href,
-                        'estimate_id'
-                    )
-            },
-
-            {
-                source:
-                    'URL actuelle / id_estimate',
-
-                value:
-                    getParamFromUrl(
-                        window.location.href,
-                        'id_estimate'
-                    )
-            }
-        );
-
-        section(
-            'IDENTIFICATION DU DEVIS EXISTANT'
-        );
-
-        console.table(
-            candidates.map(
-                candidate => ({
-                    source:
-                        candidate.source,
-
-                    valeur:
-                        candidate.value || '',
-
-                    valide:
-                        Boolean(
-                            normalizeEstimateId(
-                                candidate.value
-                            )
-                        )
-                })
-            )
-        );
-
-        for (
-            const candidate
-            of candidates
-        ) {
-            const estimateId =
-                normalizeEstimateId(
-                    candidate.value
-                );
-
-            if (
-                estimateId
-            ) {
-                log(
-                    `✅ Devis existant identifié : ${estimateId} (${candidate.source})`
-                );
-
-                return {
-                    estimateId,
-
-                    source:
-                        candidate.source
-                };
-            }
-        }
-
-        return {
-            estimateId: '',
-            source: 'introuvable'
+        const fromUrl = value => {
+            const params = new URL(value, window.location.origin).searchParams;
+            return normalizeEstimateId(params.get('estimate_id'))
+                || normalizeEstimateId(params.get('id_estimate'))
+                || normalizeEstimateId((params.get('open') || '').match(/^element_toggle_estimate_(\d+)$/i)?.[1]);
         };
+
+        const linkedId = fromUrl(link.href);
+        if (linkedId) return { estimateId: linkedId, source: 'URL du changement d’état' };
+
+        for (let node = link; node && node !== document.body; node = node.parentElement) {
+            const ownId = normalizeEstimateId(node.getAttribute('data-estimate-id'))
+                || normalizeEstimateId((node.id || '').match(/element_toggle_estimate_(\d+)/i)?.[1]);
+            if (ownId) return { estimateId: ownId, source: 'conteneur du lien' };
+
+            const ids = estimateIdsInContainer(node);
+            if (ids.size > 1) return { estimateId: '', source: 'plusieurs devis dans le même conteneur' };
+            if (ids.size === 1) return { estimateId: ids.values().next().value, source: 'devis unique du conteneur' };
+        }
+
+        return { estimateId: fromUrl(window.location.href), source: 'URL de la fiche' };
     }
 
     async function resolveExistingEstimateReferent(
@@ -2703,6 +2395,9 @@
             'CHANGEMENT D’ÉTAT D’UN DEVIS EXISTANT'
         );
 
+        let stage = 'Identification du devis';
+        let taskRequestSent = false;
+        let taskConfirmed = false;
         try {
             const estimateInfo =
                 getEstimateIdFromStatusLinkDetailed(
@@ -2713,103 +2408,30 @@
                 !estimateInfo.estimateId
             ) {
                 throw new Error(
-                    'Impossible d’identifier précisément le devis concerné par le changement d’état.'
+                    `Impossible d’identifier le devis concerné (${estimateInfo.source}).`
                 );
             }
 
             const estimateId =
                 estimateInfo.estimateId;
 
+            stage = 'Identification du client';
             const estimateContainer =
                 findEstimateContainerInRoot(
                     document,
                     estimateId
                 );
 
-            let clientId =
-                '';
-
-            let clientSource =
-                '';
-
-            const clientField =
-                estimateContainer
-                    ?.querySelector(
-                        '[name="estimate[client_id]"], [name="client_id"]'
-                    );
-
-            if (
-                clientField &&
-                clientField.value
-            ) {
-                clientId =
-                    String(
-                        clientField.value
-                    );
-
-                clientSource =
-                    'conteneur exact du devis';
-            }
-
-            if (
-                !clientId
-            ) {
-                clientId =
-                    getVisibleClientTaskButtonId(
-                        document
-                    );
-
-                if (
-                    clientId
-                ) {
-                    clientSource =
-                        'bouton tâche visible de la fiche client';
-                }
-            }
-
-            if (
-                !clientId
-            ) {
-                clientId =
-                    url.searchParams
-                        .get(
-                            'client_id'
-                        )
-
-                    ||
-
-                    url.searchParams
-                        .get(
-                            'entity_id'
-                        )
-
-                    ||
-
-                    '';
-
-                if (
-                    clientId
-                ) {
-                    clientSource =
-                        'URL du changement d’état';
-                }
-            }
-
-            if (
-                !clientId
-            ) {
-                clientId =
-                    getClientIdFromUrl(
-                        window.location.href
-                    );
-
-                if (
-                    clientId
-                ) {
-                    clientSource =
-                        'URL actuelle de la fiche client';
-                }
-            }
+            const clientField = estimateContainer?.querySelector('[name="estimate[client_id]"], [name="client_id"]');
+            const candidates = [
+                [url.searchParams.get('client_id'), 'URL du changement d’état'],
+                [url.searchParams.get('entity_id'), 'URL du changement d’état'],
+                [clientField?.value, 'conteneur du devis'],
+                [getParamFromUrl(window.location.href, 'client_id'), 'URL de la fiche client'],
+                [getVisibleClientTaskButtonId(document), 'bouton tâche de la fiche client'],
+                [getClientIdFromUrl(window.location.href), 'URL de la fiche client']
+            ];
+            const [clientId, clientSource] = candidates.find(([value]) => normalizeEstimateId(value)) || [];
 
             if (
                 !clientId
@@ -2823,6 +2445,7 @@
                 `✅ Client identifié : ${clientId} (${clientSource})`
             );
 
+            stage = 'Identification du responsable';
             const referent =
                 await resolveExistingEstimateReferent(
                     link,
@@ -2865,6 +2488,7 @@
                     ].titre
             });
 
+            stage = 'Création de la tâche';
             await createTask(
                 {
                     statusKey,
@@ -2883,8 +2507,11 @@
                         estimateInfo.source
                 },
 
-                estimateId
+                estimateId,
+                () => { taskRequestSent = true; }
             );
+            taskConfirmed = true;
+            stage = 'Ouverture du nouvel état';
 
             log(
                 `✅ Tâche créée. Lancement maintenant du changement d’état du devis ${estimateId}.`
@@ -2904,13 +2531,10 @@
             isProcessing =
                 false;
 
-            alert(
-                "La tâche automatique n'a pas pu être créée correctement.\n\n"
-                +
-                "Le changement d'état n'a pas été lancé afin d'éviter une incohérence.\n\n"
-                +
-                'Merci de vérifier dans Modulr avant de refaire l’action.'
-            );
+            let advice = 'Aucune demande de création de tâche envoyée.';
+            if (taskConfirmed) advice = 'La tâche a déjà été enregistrée. Vérifiez le devis avant de reprendre.';
+            else if (taskRequestSent) advice = 'La demande a été envoyée. Vérifiez les tâches du devis avant de réessayer pour éviter un doublon.';
+            alert(`Changement d’état interrompu.\n\n${stage} : ${err.message}\n\n${advice}`);
         }
     }
 

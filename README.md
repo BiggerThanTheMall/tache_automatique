@@ -1,5 +1,11 @@
 # Création automatique de tâches Modulr
 
+Version 11.3.1. Lors d’un changement d’état, le script reconnaît aussi le numéro porté par l’attribut `data-estimate-id` et traite un responsable à zéro comme un champ vide. Le message de blocage indique l’étape, la raison et si la demande de création a été envoyée.
+
+Les tests du changement d’état se lancent avec `node --test status-change.test.cjs` après installation des dépendances.
+
+### Notes de la version 11.2.4
+
 Version 11.2.4 : attribution au référent, puis au binôme, puis à l'utilisateur connecté uniquement lorsque les 2 rôles sont explicitement vides.
 
 Lors d'une création (`estimate_id=0`), le formulaire ne récupère plus l'identifiant d'un ancien devis présent ailleurs sur la page. L'identifiant de la réponse doit également être nouveau par rapport au relevé avant création. Le responsable est vérifié avant l'enregistrement d'un nouveau devis, puis confirmé après la réponse.
@@ -14,7 +20,7 @@ Les responsables sont lus dans le devis identifié ou dans les champs dédiés d
 
 ## Installation / mise à jour
 
-[Ouvrir le script dans Tampermonkey](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js), accepter la mise à jour, puis recharger Modulr. Vérifier la version 11.2.4 dans Tampermonkey.
+[Ouvrir le script dans Tampermonkey](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js), accepter la mise à jour, puis recharger Modulr. Vérifier la version 11.3.1 dans Tampermonkey.
 
 ## Vérification
 
@@ -41,7 +47,7 @@ Liens publics vérifiés sans connexion GitHub le 4 novembre 2026. Partager le l
 
 | Fichier | Version | Installation / `@downloadURL` | `@updateURL` |
 |---|---|---|---|
-| `creation_tache_automatique_changement_etat_devis.user.js` | 11.3.0 | [Installer](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js) | [Vérifier la version](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js) |
+| `creation_tache_automatique_changement_etat_devis.user.js` | 11.3.1 | [Installer](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js) | [Vérifier la version](https://raw.githubusercontent.com/BiggerThanTheMall/tache_automatique/main/creation_tache_automatique_changement_etat_devis.user.js) |
 
 ### Si le lien affiche du code au lieu d'ouvrir l'installation
 
