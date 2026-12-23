@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.3
+// @version      11.3.4
 // @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.3';
+    const VERSION = '11.3.4';
     const DEBUG = false;
 
     const CONFIG_ETATS = {
@@ -320,55 +320,33 @@
         );
     }
 
-    function getReferentUserIdFromFormDetailed(
-        form
-    ) {
-        const selectors = [
-            '[name="estimate[referent_user_id]"]',
-            '[name="referent_user_id"]',
-            '[name*="referent_user_id"]',
-            '[name*="referent"][name*="user"]'
-        ];
-
-        for (
-            const selector
-            of selectors
-        ) {
-            for (
-                const field
-                of form.querySelectorAll(
-                    selector
-                )
-            ) {
-                const userId =
-                    normalizeUserId(
-                        field.value
-                    );
-
-                if (
-                    userId
-                ) {
-                    return {
-                        userId,
-
-                        source:
-                            `formulaire ${selector}`,
-
-                        rawValue:
-                            field.value
-                    };
-                }
+    // Un sélecteur ModulR associe un select natif à des boutons radio.
+    // Les options non cochées ne désignent jamais un destinataire.
+    function selectedRole(root, key) {
+        const ids = new Set();
+        const attr = 'data-'+key+'-user-id';
+        const controls = [...root.querySelectorAll('[name*="'+key+'_user_id"],['+attr+']')]
+            .filter(el => !el.closest('#related_clients,.client_association_sub_tab,.task_card_people'));
+        let seenEmpty = false;
+        for (const el of controls) {
+            if (['radio','checkbox'].includes(el.type) && !el.checked) continue;
+            if (el.hasAttribute('multiple') || el.getAttribute('aria-busy')==='true' ||
+                (el.tagName==='SELECT' && !el.querySelector('option'))) {
+                throw Error('Sélection du responsable en cours. Attendez la fin du chargement.');
             }
+            const raw = el.hasAttribute(attr) ? el.getAttribute(attr) : el.value;
+            if (raw === undefined || raw === null) throw Error('Responsable du devis illisible.');
+            if (!raw || raw==='0') { seenEmpty=true;continue; }
+            const id = normalizeUserId(raw);
+            if (!id || !Object.hasOwn(USER_NAME_BY_ID,id)) throw Error('Destinataire du devis non reconnu.');
+            ids.add(id);
         }
+        if (ids.size>1 || (ids.size && seenEmpty)) throw Error('Sélections de responsable contradictoires.');
+        return {present:controls.length>0, userId:ids.values().next().value||'',source:'champ '+key+' du devis'};
+    }
 
-        return {
-            userId: '',
-
-            source:
-                'introuvable dans le formulaire',
-
-            rawValue: ''
-        };
+    function getReferentUserIdFromFormDetailed(form) {
+        return selectedRole(form,'referent');
     }
 
     function ownEstimateIds(node) {
@@ -715,144 +693,16 @@
         return { userId: ids.values().next().value || '', source: sourceLabel+' du devis sélectionné' };
     }
 
-    function extractUserIdFromElementDetailed(
-        root
-    ) {
-        if (
-            !root
-        ) {
-            return {
-                userId: '',
-                source: 'conteneur absent'
-            };
-        }
-
-        const fieldSelectors = [
-            '[name="estimate[referent_user_id]"]',
-            '[name="referent_user_id"]',
-            '[name*="referent_user_id"]',
-            '[name*="referent"][name*="user"]',
-            '[data-referent-user-id]'
-        ];
-
-        for (
-            const selector
-            of fieldSelectors
-        ) {
-            for (
-                const element
-                of root.querySelectorAll(
-                    selector
-                )
-            ) {
-                const values = [
-                    element.value,
-                    element.getAttribute(
-                        'data-referent-user-id'
-                    )
-                ];
-
-                for (
-                    const value
-                    of values
-                ) {
-                    const userId =
-                        normalizeUserId(
-                            value
-                        );
-
-                    if (
-                        userId
-                    ) {
-                        return {
-                            userId,
-
-                            source:
-                                `conteneur devis ${selector}`
-                        };
-                    }
-                }
-            }
-        }
-
-        if (root.querySelector(fieldSelectors.join(','))) {
-            return { userId: '', source: 'champ referent sans utilisateur' };
-        }
-        return extractUserIdNearRoleDetailed(
-            root,
-            ['référent', 'referent'],
-            'référent'
-        );
+    function extractUserIdFromElementDetailed(root) {
+        if (!root) return {userId:'',source:'conteneur absent'};
+        const role=selectedRole(root,'referent');
+        return role.present ? role : extractUserIdNearRoleDetailed(root,['référent','referent'],'référent');
     }
 
-    function extractBinomeUserIdFromElementDetailed(
-        root
-    ) {
-        if (
-            !root
-        ) {
-            return {
-                userId: '',
-                source: 'conteneur absent'
-            };
-        }
-
-        const fieldSelectors = [
-            '[name="estimate[binome_user_id]"]',
-            '[name="binome_user_id"]',
-            '[name*="binome_user_id"]',
-            '[name*="binome"][name*="user"]',
-            '[data-binome-user-id]'
-        ];
-
-        for (
-            const selector
-            of fieldSelectors
-        ) {
-            for (
-                const element
-                of root.querySelectorAll(
-                    selector
-                )
-            ) {
-                const values = [
-                    element.value,
-                    element.getAttribute(
-                        'data-binome-user-id'
-                    )
-                ];
-
-                for (
-                    const value
-                    of values
-                ) {
-                    const userId =
-                        normalizeUserId(
-                            value
-                        );
-
-                    if (
-                        userId
-                    ) {
-                        return {
-                            userId,
-
-                            source:
-                                `conteneur devis ${selector}`
-                        };
-                    }
-                }
-            }
-        }
-
-        if (root.querySelector(fieldSelectors.join(','))) {
-            return { userId: '', source: 'champ binome sans utilisateur' };
-        }
-        return extractUserIdNearRoleDetailed(
-            root,
-            ['binôme', 'binome'],
-            'binôme'
-        );
+    function extractBinomeUserIdFromElementDetailed(root) {
+        if (!root) return {userId:'',source:'conteneur absent'};
+        const role=selectedRole(root,'binome');
+        return role.present ? role : extractUserIdNearRoleDetailed(root,['binôme','binome'],'binôme');
     }
 
     function getReferentUserIdFromEstimateRootDetailed(
@@ -1771,44 +1621,9 @@
             `⚠️ Référent non trouvé immédiatement pour le devis ${estimateId}. Vérification ciblée de la fiche client.`
         );
 
-        let freshPage = null;
-
-        try {
-            freshPage =
-                await fetchFreshPage(
-                    window.location.href
-                );
-
-            const freshReferent =
-                getReferentUserIdFromEstimateRootDetailed(
-                    freshPage.doc,
-                    estimateId
-                );
-
-            if (
-                freshReferent.userId
-            ) {
-                log(
-                    `✅ Référent trouvé après vérification ciblée : user:${freshReferent.userId} (${freshReferent.source})`
-                );
-
-                return {
-                    userId:
-                        freshReferent.userId,
-
-                    source:
-                        `vérification ciblée → ${freshReferent.source}`
-                };
-            }
-
-        } catch (
-            err
-        ) {
-            warn(
-                '⚠️ Vérification ciblée du référent impossible :',
-                err
-            );
-        }
+        const freshPage = await fetchFreshPage(window.location.href);
+        const freshReferent = getReferentUserIdFromEstimateRootDetailed(freshPage.doc, estimateId);
+        if (freshReferent.userId) return freshReferent;
 
         const directBinome =
             getBinomeUserIdFromEstimateRootDetailed(
@@ -2136,20 +1951,16 @@
             return;
         }
 
-        let initialEstimateId, clientInfo;
+        let initialEstimateId, clientInfo, referentFromForm;
         try {
             initialEstimateId = getEstimateIdFromForm(form);
             clientInfo = getClientIdFromFormDetailed(form);
+            referentFromForm = getReferentUserIdFromFormDetailed(form);
         } catch (reason) {
             isProcessing = false;
             alert(reason.message);
             return;
         }
-
-        const referentFromForm =
-            getReferentUserIdFromFormDetailed(
-                form
-            );
 
         section(
             initialEstimateId
