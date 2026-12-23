@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.2
+// @version      11.3.3
 // @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,8 +14,8 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.2';
-    const DEBUG = true;
+    const VERSION = '11.3.3';
+    const DEBUG = false;
 
     const CONFIG_ETATS = {
         pending_parts: {
@@ -52,22 +52,22 @@
     };
 
     const USER_NAME_BY_ID = {
-        '33': 'D. Kalah',
+        '33': 'Doryan Kalah',
         '23': 'Eddy Kalah',
         '24': 'Ghais Kalah',
-        '28': 'J. Casimir',
+        '28': 'Jake Casimir',
         '36': 'Louli Vulliod',
         '22': 'Nadia Kalah',
         '2': 'Sheana Krief',
-        '39': 'Youachbab'
+        '39': 'Youness Ouachbab'
     };
 
     const USER_TEXT_MAPPING = [
-        { id: '33', patterns: ['dkalah'] },
+        { id: '33', patterns: ['dkalah', 'd. kalah'] },
         { id: '23', patterns: ['ekalah', 'eddy kalah', 'eddy'] },
         { id: '24', patterns: ['gkalah', 'ghais kalah', 'ghaïs kalah', 'ghais', 'ghaïs'] },
-        { id: '28', patterns: ['jcasimir', 'casimir'] },
-        { id: '36', patterns: ['lvulliod', 'louli vulliod', 'louli'] },
+        { id: '28', patterns: ['jcasimir', 'j. casimir', 'casimir'] },
+        { id: '36', patterns: ['lvulliod', 'louli vulliod-pin', 'louli vulliod', 'louli'] },
         { id: '22', patterns: ['nkalah', 'nadia kalah', 'nadia'] },
         { id: '2', patterns: ['skrief', 'sheana krief', 'shéana krief', 'sheana', 'shéana'] },
         { id: '39', patterns: ['youachbab', 'ouachbab'] }
@@ -126,15 +126,7 @@
     }
 
     function normalizeUserId(value) {
-        if (!value) {
-            return '';
-        }
-
-        const match =
-            String(value)
-                .match(/\d+/);
-
-        return match && /[1-9]/.test(match[0]) ? match[0] : '';
+        return String(value || '').trim().match(/^(?:user:)?([1-9]\d*)$/i)?.[1] || '';
     }
 
     function normalizeEstimateId(value) {
@@ -379,255 +371,42 @@
         };
     }
 
-    function getEstimateIdFromForm(
-        form
-    ) {
-        const candidates = [
-            {
-                source:
-                    '[name="estimate[estimate_id]"]',
-
-                value:
-                    form
-                        .querySelector(
-                            '[name="estimate[estimate_id]"]'
-                        )
-                        ?.value
-            },
-            {
-                source:
-                    '[name="estimate[id]"]',
-
-                value:
-                    form
-                        .querySelector(
-                            '[name="estimate[id]"]'
-                        )
-                        ?.value
-            },
-            {
-                source:
-                    '[name="estimate_id"]',
-
-                value:
-                    form
-                        .querySelector(
-                            '[name="estimate_id"]'
-                        )
-                        ?.value
-            },
-            {
-                source:
-                    '[name="id_estimate"]',
-
-                value:
-                    form
-                        .querySelector(
-                            '[name="id_estimate"]'
-                        )
-                        ?.value
-            }
-        ];
-
-        const selectedSubentity =
-            form
-                .querySelector(
-                    '[name="selected_subentity_id"]'
-                )
-                ?.value;
-
-        const selectedMatch =
-            String(
-                selectedSubentity || ''
-            )
-                .match(
-                    /^EstimateData:(\d+)$/i
-                );
-
-        if (
-            selectedMatch
-        ) {
-            candidates.push({
-                source:
-                    'selected_subentity_id',
-
-                value:
-                    selectedMatch[1]
-            });
+    function ownEstimateIds(node) {
+        const ids = new Set();
+        if (!node?.getAttribute) return ids;
+        addValidEstimateId(ids, node.getAttribute('data-estimate-id'));
+        if (node.getAttribute('data-class_name') === 'EstimateData') {
+            addValidEstimateId(ids, node.getAttribute('data-entity_id'));
         }
+        addValidEstimateId(ids, (node.id || '').match(/^element_toggle_estimate(?:data)?_(\d+)$/i)?.[1]);
+        return ids;
+    }
 
-        const formAction =
-            form.getAttribute(
-                'action'
-            )
-            ||
-            form.action
-            ||
-            '';
-
-        candidates.push(
-            {
-                source:
-                    'URL action form / estimate_id',
-
-                value:
-                    getParamFromUrl(
-                        formAction,
-                        'estimate_id'
-                    )
-            },
-
-            {
-                source:
-                    'URL action form / id_estimate',
-
-                value:
-                    getParamFromUrl(
-                        formAction,
-                        'id_estimate'
-                    )
-            },
-
-            {
-                source:
-                    'URL actuelle / estimate_id',
-
-                value:
-                    getParamFromUrl(
-                        window.location.href,
-                        'estimate_id'
-                    )
-            },
-
-            {
-                source:
-                    'URL actuelle / id_estimate',
-
-                value:
-                    getParamFromUrl(
-                        window.location.href,
-                        'id_estimate'
-                    )
-            }
-        );
-
-        let node =
-            form;
-
-        let depth =
-            0;
-
-        while (
-            node &&
-            node !== document.body &&
-            depth < 12
-        ) {
-            const ownMatch =
-                String(
-                    node.id || ''
-                )
-                    .match(
-                        /element_toggle_estimate_(\d+)/i
-                    );
-
-            if (
-                ownMatch
-            ) {
-                candidates.push({
-                    source:
-                        `conteneur parent niveau ${depth}`,
-
-                    value:
-                        ownMatch[1]
-                });
-            }
-
-            const estimateElement =
-                node.querySelector?.(
-                    '[id*="element_toggle_estimate_"]'
-                );
-
-            const childMatch =
-                String(
-                    estimateElement?.id || ''
-                )
-                    .match(
-                        /element_toggle_estimate_(\d+)/i
-                    );
-
-            if (
-                childMatch
-            ) {
-                candidates.push({
-                    source:
-                        `élément devis dans le contexte niveau ${depth}`,
-
-                    value:
-                        childMatch[1]
-                });
-            }
-
-            node =
-                node.parentElement;
-
-            depth++;
-        }
-
-        log(
-            'Candidats ID devis :',
-            candidates
-        );
-
-        console.table(
-            candidates.map(
-                candidate => ({
-                    source:
-                        candidate.source,
-
-                    valeur:
-                        candidate.value || '',
-
-                    valide:
-                        Boolean(
-                            normalizeEstimateId(
-                                candidate.value
-                            )
-                        )
-                })
-            )
-        );
-
-        for (
-            const candidate
-            of candidates
-        ) {
-            const estimateId =
-                normalizeEstimateId(
-                    candidate.value
-                );
-
-            if (
-                estimateId
-            ) {
-                log(
-                    '✅ ID devis trouvé :',
-                    {
-                        estimateId,
-
-                        source:
-                            candidate.source
-                    }
-                );
-
-                return estimateId;
+    function getEstimateIdFromForm(form) {
+        // Ne pas prendre le premier devis affiché derrière la fenêtre de création.
+        const ids = new Set();
+        const fields = form.querySelectorAll('[name="estimate[estimate_id]"],[name="estimate[id]"],[name="estimate_id"],[name="id_estimate"]');
+        for (const field of fields) addValidEstimateId(ids, field.value);
+        const choice = form.querySelector('[name="selected_subentity_id"]')?.value || '';
+        addValidEstimateId(ids, choice.match(/^EstimateData:(\d+)$/i)?.[1]);
+        const urls = [form.getAttribute('action'), window.location.href].filter(Boolean);
+        let creation = [...fields].some(field => field.value === '0');
+        for (const raw of urls) {
+            const url = new URL(raw, window.location.href);
+            for (const key of ['estimate_id','id_estimate']) {
+                for (const value of url.searchParams.getAll(key)) {
+                    if (value === '0') creation = true;
+                    addValidEstimateId(ids, value);
+                }
             }
         }
-
-        warn(
-            '⚠️ Aucun ID réel de devis trouvé dans le formulaire ou son contexte.'
-        );
-
-        return '';
+        if (ids.size > 1) throw Error('Numéros de devis contradictoires dans le formulaire.');
+        if (creation && !ids.size) return '';
+        for (let node = form; node && node !== document.body; node = node.parentElement) {
+            ownEstimateIds(node).forEach(id => ids.add(id));
+        }
+        if (ids.size > 1) throw Error('Le numéro du formulaire diffère de la ligne du devis.');
+        return ids.values().next().value || '';
     }
 
     function collectEstimateIdsFromRoot(
@@ -643,30 +422,9 @@
             return ids;
         }
 
-        root
-            .querySelectorAll(
-                '[id*="element_toggle_estimate_"]'
-            )
-            .forEach(
-                el => {
-                    const match =
-                        String(
-                            el.id || ''
-                        )
-                            .match(
-                                /element_toggle_estimate_(\d+)/i
-                            );
-
-                    if (
-                        match
-                    ) {
-                        addValidEstimateId(
-                            ids,
-                            match[1]
-                        );
-                    }
-                }
-            );
+        for (const node of root.querySelectorAll('[id^="element_toggle_estimate_"],[id^="element_toggle_EstimateData_"],[data-estimate-id],[data-class_name="EstimateData"][data-entity_id]')) {
+            ownEstimateIds(node).forEach(id => ids.add(id));
+        }
 
         root
             .querySelectorAll(
@@ -768,7 +526,7 @@
             );
 
         const regexes = [
-            /element_toggle_estimate_(\d+)/gi,
+            /element_toggle_estimate(?:data)?_(\d+)/gi,
             /EstimateData:(\d+)/gi,
             /[?&](?:estimate_id|id_estimate)=(\d+)/gi
         ];
@@ -813,7 +571,7 @@
                 openParam || ''
             )
                 .match(
-                    /^element_toggle_estimate_(\d+)$/i
+                    /^element_toggle_estimate(?:data)?_(\d+)$/i
                 );
 
         if (
@@ -876,9 +634,12 @@
                 estimateId
             );
 
-        const marker = root.querySelector(`#element_toggle_estimate_${CSS.escape(id)}`)
-            || root.querySelector(`[data-estimate-id="${CSS.escape(id)}"]`)
-            || root.querySelector(`[value="EstimateData:${CSS.escape(id)}"]`);
+        if (!normalizeEstimateId(id)) return null;
+        const marker = root.querySelector('#element_toggle_EstimateData_' + id)
+            || root.querySelector('#element_toggle_estimate_' + id)
+            || root.querySelector('tr[data-class_name="EstimateData"][data-entity_id="' + id + '"]')
+            || root.querySelector('[data-estimate-id="' + id + '"]')
+            || root.querySelector('[value="EstimateData:' + id + '"]');
         if (marker) return marker;
 
         for (const link of root.querySelectorAll('a[href*="estimate_id="], a[href*="id_estimate="]')) {
@@ -892,15 +653,17 @@
 
     function estimateIdsInContainer(node) {
         const ids = collectEstimateIdsFromRoot(node);
-        for (const marker of node.querySelectorAll('[data-estimate-id]')) {
-            addValidEstimateId(ids, marker.getAttribute('data-estimate-id'));
-        }
+        ownEstimateIds(node).forEach(id => ids.add(id));
         return ids;
     }
 
     function findEstimateContainerInRoot(root, estimateId) {
         const anchor = findEstimateAnchorInRoot(root, estimateId);
         if (!anchor) return null;
+        if (anchor.matches('tr[data-class_name="EstimateData"],[id^="element_toggle_EstimateData_"]')) {
+            if ([...estimateIdsInContainer(anchor)].some(id => id !== String(estimateId))) return null;
+            return anchor;
+        }
 
         const fallback = anchor.closest(
             'tr, li, .card, .panel, .box, .well, [data-estimate-id], [class*="estimate"], [id*="estimate"], [class*="devis"], [id*="devis"]'
@@ -917,124 +680,39 @@
         return [...estimateIdsInContainer(fallback)].some(id => id !== estimateId) ? anchor : fallback;
     }
 
-    function extractUserIdNearRoleDetailed(
-        root,
-        rolePatterns,
-        sourceLabel
-    ) {
-        if (!root) {
-            return {
-                userId: '',
-                source: 'conteneur absent'
-            };
+    function exactUserId(value) {
+        const key = normalizeText(value);
+        if (!key) return '';
+        const ids = new Set();
+        for (const [id,name] of Object.entries(USER_NAME_BY_ID)) {
+            if (normalizeText(name) === key) ids.add(id);
         }
-
-        const normalizedRoles =
-            rolePatterns.map(
-                role =>
-                    normalizeText(
-                        role
-                    )
-            );
-
-        const elements =
-            Array.from(
-                root.querySelectorAll(
-                    'label, th, td, p, li, span, strong, b, div'
-                )
-            )
-                .filter(
-                    element => {
-                        const text =
-                            normalizeText(
-                                element.textContent || ''
-                            );
-
-                        return normalizedRoles.some(
-                            role =>
-                                text.includes(
-                                    role
-                                )
-                        );
-                    }
-                )
-                .sort(
-                    (a, b) =>
-                        normalizeText(
-                            a.textContent || ''
-                        ).length
-                        -
-                        normalizeText(
-                            b.textContent || ''
-                        ).length
-                );
-
-        for (const element of elements) {
-            const contexts = [
-                element,
-                element.nextElementSibling,
-                element.parentElement,
-                element.closest(
-                    'tr, p, li, .form-group, .control-group, .row'
-                )
-            ].filter(context => context && root.contains(context));
-
-            for (const context of contexts) {
-                let text =
-                    normalizeText(
-                        context.textContent || ''
-                    );
-
-                context
-                    .querySelectorAll?.(
-                        '[title], [aria-label], [data-original-title], [data-title]'
-                    )
-                    .forEach(
-                        el => {
-                            text +=
-                                ' '
-                                +
-                                normalizeText(
-                                    el.getAttribute('title')
-                                    ||
-                                    el.getAttribute('aria-label')
-                                    ||
-                                    el.getAttribute('data-original-title')
-                                    ||
-                                    el.getAttribute('data-title')
-                                    ||
-                                    ''
-                                );
-                        }
-                    );
-
-                for (const user of USER_TEXT_MAPPING) {
-                    for (const pattern of user.patterns) {
-                        if (
-                            text.includes(
-                                normalizeText(
-                                    pattern
-                                )
-                            )
-                        ) {
-                            return {
-                                userId:
-                                    user.id,
-
-                                source:
-                                    `${sourceLabel} près du libellé (${pattern})`
-                            };
-                        }
-                    }
-                }
-            }
+        if (Object.hasOwn(USER_ID_BY_LOGIN,key)) ids.add(USER_ID_BY_LOGIN[key]);
+        for (const user of USER_TEXT_MAPPING) {
+            if (user.patterns.some(p => p.includes(' ') && normalizeText(p) === key)) ids.add(user.id);
         }
+        return ids.size === 1 ? ids.values().next().value : '';
+    }
 
-        return {
-            userId: '',
-            source:
-                `${sourceLabel} introuvable près de son libellé`
-        };
+    function extractUserIdNearRoleDetailed(root, rolePatterns, sourceLabel) {
+        if (!root) return { userId: '', source: 'conteneur absent' };
+        const roles = rolePatterns.map(normalizeText);
+        const ids = new Set();
+        let unknown = false;
+        for (const label of root.querySelectorAll('p,dt,label,th,td,span,strong,b,div')) {
+            const text = normalizeText(label.textContent).replace(/\s*:\s*$/, '');
+            if (!roles.some(r => text === r || text === r+' du devis' || text === r+' commercial')) continue;
+            const value = label.nextElementSibling;
+            if (!value || !root.contains(value)) continue;
+            if (label.tagName==='P' && value.tagName!=='P') continue;
+            const name = normalizeText(value.textContent);
+            if (!name || ['aucun','non renseigné','non renseigne','-'].includes(name)) continue;
+            const id = exactUserId(name);
+            if (id) ids.add(id);
+            else unknown = true;
+        }
+        if (unknown || ids.size > 1) throw Error(sourceLabel+' ambigu ou non reconnu. Vérifiez le destinataire dans ModulR.');
+        return { userId: ids.values().next().value || '', source: sourceLabel+' du devis sélectionné' };
     }
 
     function extractUserIdFromElementDetailed(
@@ -1236,14 +914,10 @@
                 window.location.href,
 
                 {
-                    method:
-                        'GET',
-
-                    credentials:
-                        'same-origin',
-
-                    redirect:
-                        'follow'
+                    method: 'GET',
+                    cache: 'no-store',
+                    credentials: 'same-origin',
+                    redirect: 'follow'
                 }
             );
 
@@ -1322,50 +996,49 @@
     }
 
     function cleanOldDoneKeys() {
-        const now =
-            Date.now();
-
-        Object
-            .keys(
-                sessionStorage
-            )
-            .forEach(
-                key => {
-                    if (
-                        !key.startsWith(
-                            STORAGE_PREFIX
-                        )
-                    ) {
-                        return;
-                    }
-
-                    const timestamp =
-                        Number(
-                            sessionStorage
-                                .getItem(
-                                    key
-                                )
-                        );
-
-                    if (
-                        !timestamp ||
-                        now - timestamp >
-                        DONE_DURATION_MS
-                    ) {
-                        sessionStorage
-                            .removeItem(
-                                key
-                            );
-                    }
-                }
-            );
+        for (const key of Object.keys(sessionStorage)) {
+            if (!key.startsWith(STORAGE_PREFIX)) continue;
+            const timestamp=Number(String(sessionStorage.getItem(key)||'').replace(/^pending:/,''));
+            if (!timestamp || Date.now()-timestamp>DONE_DURATION_MS) sessionStorage.removeItem(key);
+        }
     }
 
-    async function createTask(
-        data,
-        estimateId,
-        onRequestSent
-    ) {
+    function taskRows(doc) {
+        return [...doc.querySelectorAll('tr[id^="task:"]')].filter(row =>
+            /^task:[1-9]\d*$/.test(row.id) && !row.closest('#related_clients,.client_association_sub_tab'));
+    }
+
+    function taskMatches(row, title, userId, estimateId) {
+        const name = row.querySelector('.task_list_name');
+        if (!name || normalizeText(name.textContent)!==normalizeText(title)) return false;
+        const table = row.closest('table');
+        const head = [...(table?.querySelectorAll('tr') || [])].find(tr =>
+            tr.closest('table')===table && [...tr.children].some(el => el.tagName==='TH' && normalizeText(el.textContent)==='assignee a'));
+        if (!head || head.children.length!==row.children.length) return false;
+        const index = [...head.children].findIndex(c=>normalizeText(c.textContent)==='assignee a');
+        if (index<0 || exactUserId(row.children[index].textContent)!==String(userId)) return false;
+        const refs = new Set();
+        for (const a of row.querySelectorAll('a[href*="estimate_id="]')) {
+            if (a.closest('.hidden,[hidden]')) continue;
+            const url = new URL(a.getAttribute('href'),location.origin);
+            if (url.origin!==location.origin || !url.pathname.endsWith('/EstimatesCard.php')) continue;
+            url.searchParams.getAll('estimate_id').forEach(id=>refs.add(id));
+        }
+        return refs.size===1 && refs.has(String(estimateId));
+    }
+
+    async function readTaskState(clientId, estimateId) {
+        const url = new URL('/fr/scripts/clients/clients_card.php',location.origin);
+        url.searchParams.set('id',clientId);
+        const page = await fetchFreshPage(url.href);
+        if (new URL(page.finalUrl).origin!==location.origin || getClientIdFromUrl(page.finalUrl)!==String(clientId))
+            throw Error('La fiche demandée n’a pas pu être confirmée.');
+        const rows = page.doc.querySelectorAll('tr[data-class_name="EstimateData"][data-entity_id="'+estimateId+'"]');
+        if (rows.length!==1) throw Error('Le devis ne figure pas une seule fois sur la fiche. Vérifiez le rattachement.');
+        return taskRows(page.doc);
+    }
+
+    async function createTask(data, estimateId, onRequestSent) {
         const config =
             CONFIG_ETATS[
                 data.statusKey
@@ -1385,8 +1058,9 @@
             );
 
         if (
-            !data.clientId ||
-            !data.userId ||
+            !/^[1-9]\d*$/.test(data.clientId) ||
+            !/^[1-9]\d*$/.test(data.userId) ||
+            !Object.hasOwn(USER_NAME_BY_ID,data.userId) ||
             !cleanEstimateId
         ) {
             throw new Error(
@@ -1407,24 +1081,21 @@
             +
             signature;
 
-        if (
-            sessionStorage
-                .getItem(
-                    storageKey
-                )
-        ) {
-            warn(
-                'Tâche déjà créée, aucune nouvelle requête envoyée :',
-                signature
-            );
-
-            return {
-                alreadyDone:
-                    true,
-
-                signature
-            };
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved?.startsWith('pending:')) {
+            throw Error('Un envoi précédent reste à vérifier dans les tâches du devis. Aucun nouvel envoi.');
         }
+        if (saved) return {alreadyDone:true, signature};
+        if (/fallback/i.test(data.referentSource||'') &&
+            !confirm('Référent non identifié sur le devis n° '+cleanEstimateId+'. Attribuer la tâche à '+USER_NAME_BY_ID[data.userId]+' ?')) {
+            throw Error('Affectation annulée.');
+        }
+        const before = await readTaskState(data.clientId,cleanEstimateId);
+        const matching = row => taskMatches(row, config.titre, data.userId, cleanEstimateId);
+        if (before.some(matching)) throw Error('Une tâche de même titre est déjà liée à ce devis pour ce destinataire. Vérifiez-la.');
+        const known = new Set(before.map(row=>row.id));
+        const activeClient = getClientIdFromUrl(window.location.href);
+        if (activeClient && activeClient !== String(data.clientId)) throw Error('La fiche active a changé.');
 
         const body =
             new URLSearchParams();
@@ -1466,10 +1137,9 @@
             )
         );
 
-        body.append(
-            'task_actors_list_id',
-            `user:${data.userId}`
-        );
+        // Le choix individuel et la liste d'acteurs ont désormais des champs distincts.
+        body.append('task_user_id',String(data.userId));
+        body.append('task_actors_list_id','');
 
         body.append(
             'task[event_type]',
@@ -1495,7 +1165,7 @@
             'CRÉATION DE LA TÂCHE'
         );
 
-        console.table({
+        if (DEBUG) console.table({
             titre:
                 config.titre,
 
@@ -1530,6 +1200,8 @@
                 `user:${data.userId}`
         });
 
+        if (sessionStorage.getItem(storageKey)) throw Error('Cette demande est déjà en cours.');
+        sessionStorage.setItem(storageKey,'pending:'+Date.now());
         onRequestSent?.();
         const response =
             await fetch(
@@ -1563,6 +1235,10 @@
             );
         }
 
+        // Une réponse HTTP 200 peut aussi être le formulaire avec une erreur.
+        const after = await readTaskState(data.clientId,cleanEstimateId);
+        const created = after.filter(row=>!known.has(row.id) && matching(row));
+        if (created.length!==1) throw Error('Création non confirmée. Vérifiez le destinataire et le devis dans la liste des tâches.');
         sessionStorage
             .setItem(
                 storageKey,
@@ -1624,6 +1300,9 @@
                 window.location.href
             );
 
+        if (actionUrl.origin !== location.origin || !actionUrl.pathname.endsWith('/estimates_manage.php')) {
+            throw Error('Destination du formulaire de devis non reconnue.');
+        }
         const formData =
             getFormDataWithSubmitter(
                 form,
@@ -1798,7 +1477,7 @@
                         )
                 );
 
-        console.table({
+        if (DEBUG) console.table({
             finalUrl:
                 nativeResult.finalUrl,
 
@@ -1837,6 +1516,10 @@
                 '(aucun)'
         });
 
+        if (finalUrlEstimateId && idsBefore.has(finalUrlEstimateId)) throw Error('La réponse cible un devis déjà affiché.');
+        if (finalUrlEstimateId && idsAfterResponse.size && !idsAfterResponse.has(finalUrlEstimateId)) {
+            throw Error('Le devis de retour ne figure pas sur la fiche reçue.');
+        }
         let estimateId =
             finalUrlEstimateId;
 
@@ -1847,7 +1530,7 @@
 
         if (
             !estimateId &&
-            newIds.length === 1
+            idsBefore.size > 0 && newIds.length === 1
         ) {
             estimateId =
                 newIds[0];
@@ -2008,30 +1691,26 @@
         };
     }
 
-    function getEstimateIdFromStatusLinkDetailed(
-        link
-    ) {
-        const fromUrl = value => {
-            const params = new URL(value, window.location.origin).searchParams;
-            return normalizeEstimateId(params.get('estimate_id'))
-                || normalizeEstimateId(params.get('id_estimate'))
-                || normalizeEstimateId((params.get('open') || '').match(/^element_toggle_estimate_(\d+)$/i)?.[1]);
-        };
-
-        const linkedId = fromUrl(link.href);
-        if (linkedId) return { estimateId: linkedId, source: 'URL du changement d’état' };
-
-        for (let node = link; node && node !== document.body; node = node.parentElement) {
-            const ownId = normalizeEstimateId(node.getAttribute('data-estimate-id'))
-                || normalizeEstimateId((node.id || '').match(/element_toggle_estimate_(\d+)/i)?.[1]);
-            if (ownId) return { estimateId: ownId, source: 'conteneur du lien' };
-
-            const ids = estimateIdsInContainer(node);
-            if (ids.size > 1) return { estimateId: '', source: 'plusieurs devis dans le même conteneur' };
-            if (ids.size === 1) return { estimateId: ids.values().next().value, source: 'devis unique du conteneur' };
+    function getEstimateIdFromStatusLinkDetailed(link) {
+        const url = new URL(link.href, window.location.href);
+        if (url.origin !== window.location.origin) return { estimateId:'', source:'origine inconnue' };
+        const ids = new Set();
+        for (const key of ['estimate_id', 'id_estimate']) {
+            for (const value of url.searchParams.getAll(key)) {
+                if (!normalizeEstimateId(value)) return { estimateId:'', source:'numéro de devis absent' };
+                ids.add(value);
+            }
         }
-
-        return { estimateId: fromUrl(window.location.href), source: 'URL de la fiche' };
+        for (const value of url.searchParams.getAll('open')) {
+            addValidEstimateId(ids, value.match(/^element_toggle_estimate(?:data)?_(\d+)$/i)?.[1]);
+        }
+        for (let node = link; node && node !== document.body; node = node.parentElement) {
+            ownEstimateIds(node).forEach(id => ids.add(id));
+        }
+        if (ids.size > 1) return { estimateId:'', source:'numéros de devis contradictoires' };
+        if (ids.size === 1) return { estimateId:ids.values().next().value, source:'lien et ligne du devis' };
+        // Le paramètre open de la fiche peut toujours désigner un autre devis.
+        return { estimateId:'', source:'aucun devis identifié sur cette ligne' };
     }
 
     async function resolveExistingEstimateReferent(
@@ -2072,36 +1751,11 @@
             }
         ];
 
-        for (
-            const candidate
-            of urlCandidates
-        ) {
-            const userId =
-                normalizeUserId(
-                    candidate.value
-                );
-
-            if (
-                userId
-            ) {
-                log(
-                    `✅ Référent trouvé directement : user:${userId} (${candidate.source})`
-                );
-
-                return {
-                    userId,
-
-                    source:
-                        candidate.source
-                };
-            }
-        }
-
-        const directReferent =
-            getReferentUserIdFromEstimateRootDetailed(
-                document,
-                estimateId
-            );
+        const urlIds = new Set(urlCandidates.map(entry=>normalizeUserId(entry.value)).filter(Boolean));
+        const directReferent = getReferentUserIdFromEstimateRootDetailed(document,estimateId);
+        if (directReferent.userId) urlIds.add(directReferent.userId);
+        if (urlIds.size>1) throw Error('Référents différents sur la ligne et dans le lien du devis.');
+        if (urlIds.size===1 && !directReferent.userId) return {userId:urlIds.values().next().value,source:'lien du devis'};
 
         if (
             directReferent.userId
@@ -2355,7 +2009,7 @@
                 'CONTEXTE FINAL DU CHANGEMENT D’ÉTAT'
             );
 
-            console.table({
+            if (DEBUG) console.table({
                 statusKey,
 
                 clientId,
@@ -2440,6 +2094,7 @@
             return;
         }
 
+        if (!form.querySelector('[name="estimate[status]"],[name="estimate[status_key]"],[name="estimate[product_type_id]"]')) return;
         const statusKey =
             getStatusKeyFromForm(
                 form
@@ -2481,13 +2136,9 @@
             return;
         }
 
-        const initialEstimateId =
-            getEstimateIdFromForm(
-                form
-            );
-
-        let clientInfo;
+        let initialEstimateId, clientInfo;
         try {
+            initialEstimateId = getEstimateIdFromForm(form);
             clientInfo = getClientIdFromFormDetailed(form);
         } catch (reason) {
             isProcessing = false;
@@ -2506,7 +2157,7 @@
                 : 'CRÉATION D’UN NOUVEAU DEVIS'
         );
 
-        console.table({
+        if (DEBUG) console.table({
             statusKey,
 
             clientId:
@@ -2692,6 +2343,9 @@
                 }
             );
 
+            if (getClientIdFromUrl(nativeResult.finalUrl) !== String(clientInfo.clientId)) {
+                throw Error('Fiche de retour non confirmée. Aucune tâche envoyée.');
+            }
             const context =
                 await resolveNewEstimateContext({
                     idsBefore,
@@ -2739,7 +2393,7 @@
                 false;
 
             alert(
-                "L'enregistrement du devis ou la création de la tâche automatique n'a pas pu être confirmé.\n\n"
+                "Enregistrement non confirmé. "+err.message+"\n\n"
                 +
                 'Merci de vérifier dans Modulr avant de refaire l’action, afin d’éviter une double tâche.'
             );
@@ -2829,9 +2483,9 @@
             handleEstimateFormSubmit(
                 form,
 
-                lastSubmitter
-                ||
                 event.submitter
+                ||
+                (lastSubmitter?.form === form ? lastSubmitter : null)
                 ||
                 null,
 
