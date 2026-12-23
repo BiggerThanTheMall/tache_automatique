@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.5
-// @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
+// @version      11.3.6
+// @description  Propose la tâche liée au devis avec son échéance et permet de reprendre un changement d’état sans recréer la tâche.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
 // @icon         https://courtage.modulr.fr/images/favicons/favicon-32x32.png
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.5';
+    const VERSION = '11.3.6';
     const DEBUG = false;
 
     const CONFIG_ETATS = {
@@ -869,7 +869,10 @@
         if (index<0 || exactUserId(row.children[index].textContent)!==String(userId)) return false;
         const refs = new Set();
         for (const a of row.querySelectorAll('a[href*="estimate_id="]')) {
-            if (a.closest('.hidden,[hidden]')) continue;
+            // Le panneau Tâches est replié dans la réponse HTML de la fiche.
+            // Seuls les liens masqués dans la ligne elle-même sont exclus.
+            const hidden = a.closest('.hidden,[hidden]');
+            if (hidden && (row.contains(hidden) || !hidden.matches('#card_tasks_container.tab_content'))) continue;
             const url = new URL(a.getAttribute('href'),location.origin);
             if (url.origin!==location.origin || !url.pathname.endsWith('/EstimatesCard.php')) continue;
             url.searchParams.getAll('estimate_id').forEach(id=>refs.add(id));
@@ -888,8 +891,38 @@
         return taskRows(page.doc);
     }
 
+    function sameSubject(rows, title, id) {
+        return rows.filter(row => normalizeText(row.querySelector('.task_list_name')?.textContent) === normalizeText(title)
+            && [...row.querySelectorAll('a[href*="estimate_id="]')].some(a =>
+                new URL(a.getAttribute('href'),location.origin).searchParams.getAll('estimate_id').includes(String(id))));
+    }
+
+    function openTaskInfo(row) {
+        const table=row.closest('table');
+        const header=[...(table?.querySelectorAll('tr')||[])].find(tr =>
+            tr.closest('table')===table && [...tr.children].some(el=>el.tagName==='TH' && normalizeText(el.textContent)==='etat'));
+        if(!header || header.children.length!==row.children.length) return null;
+        const value = label => row.children[[...header.children].findIndex(c=>normalizeText(c.textContent)===label)]?.textContent.trim().replace(/\s+/g,' ');
+        const due=value('date prevue');
+        if(!due || normalizeText(value('etat'))!=='a faire')return null;
+        return {id:row.id.slice(5), due};
+    }
+
+    function suggestedHour(days, now=new Date()) {
+        const minutes = days ? 1020 : Math.min(1439,Math.max(1020,now.getHours()*60+now.getMinutes()+30));
+        return String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+    }
+
+    function checkDue(due, days, hour) {
+        const now=new Date();
+        if (due!==formatDate(days) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(hour) ||
+            (!days && hour<=now.toTimeString().slice(0,5))) {
+            throw Error('Vérifiez la date et choisissez une heure à venir.');
+        }
+    }
+
     // Pendant le pilote, une action explicite est requise avant toute écriture de tâche.
-    function reviewTask(data, id, config, due) {
+    function reviewTask(data, id, config, due, existing=null) {
         return new Promise(resolve => {
             if (document.getElementById('ltoa-task-review')) return resolve(false);
             const dialog = document.createElement('dialog');
@@ -905,10 +938,23 @@
             const detail=document.createElement('p');
             detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+due;
             const memo=document.createElement('p');memo.textContent=config.note;
+            if (data.nextState) info.textContent+=' · '+data.nextState;
+            const label=document.createElement('label');
+            const time=document.createElement('input');
+            if (existing) {
+                title.textContent='Tâche n° '+existing.id+' déjà liée au devis';
+                detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+existing.due+' · À faire';
+                memo.textContent='Seul l’état du devis sera modifié. La tâche existante sera conservée.';
+            } else {
+                label.textContent='Heure prévue ';
+                time.type='time';time.required=true;time.value=suggestedHour(config.delai);
+                time.style.cssText='font:inherit;padding:5px 8px;border:1px solid var(--mdr-color-border,#d2dae0);border-radius:6px';
+                label.append(time);
+            }
             const buttons=document.createElement('div');buttons.style.cssText='display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px';
             const stop=document.createElement('button'), send=document.createElement('button');
             stop.type=send.type='button';stop.className=send.className='ui_button';
-            stop.textContent='Annuler';stop.autofocus=true;send.textContent='Créer la tâche';
+            stop.textContent='Annuler';stop.autofocus=true;send.textContent=existing?'Changer uniquement l’état':'Créer la tâche';
             send.style.cssText='color:#fff;background:var(--mdr-color-primary,#516f83)';
             let done=false;
             const settle=accepted=>{
@@ -917,10 +963,19 @@
                 resolve(accepted);
             };
             stop.onclick=()=>settle(false);
-            send.onclick=()=>settle(true);
+            send.onclick=()=>{
+                if(!existing) {
+                    try { checkDue(due,config.delai,time.value); }
+                    catch (e) { time.setCustomValidity(e.message);time.reportValidity();return; }
+                }
+                settle(existing ? true : time.value);
+            };
+            time.oninput=()=>time.setCustomValidity('');
             dialog.addEventListener('cancel',e=>{e.preventDefault();settle(false)});
             dialog.addEventListener('close',()=>settle(false));
-            buttons.append(stop,send);dialog.append(title,info,subject,detail,memo,buttons);
+            buttons.append(stop,send);dialog.append(title,info,subject,detail);
+            if(!existing)dialog.append(label);
+            dialog.append(memo,buttons);
             if(typeof dialog.showModal!=='function')return resolve(false);
             document.body.append(dialog);dialog.showModal();
         });
@@ -970,10 +1025,10 @@
             signature;
 
         const saved = sessionStorage.getItem(storageKey);
-        if (saved?.startsWith('pending:')) {
+        if (!data.statusOnlyAllowed && saved?.startsWith('pending:')) {
             throw Error('Un envoi précédent reste à vérifier dans les tâches du devis. Aucun nouvel envoi.');
         }
-        if (saved) return {alreadyDone:true, signature};
+        if (!data.statusOnlyAllowed && saved) return {alreadyDone:true, signature};
         if (/fallback/i.test(data.referentSource||'') &&
             !confirm('Référent non identifié sur le devis n° '+cleanEstimateId+'. Attribuer la tâche à '+USER_NAME_BY_ID[data.userId]+' ?')) {
             throw Error('Affectation annulée.');
@@ -983,10 +1038,31 @@
         if (location.pathname.endsWith('/clients_card.php') && taskRows(document).length && !before.length) {
             throw Error('Les tâches existantes sont absentes de la relecture. Création suspendue.');
         }
-        if (before.some(matching)) throw Error('Une tâche de même titre est déjà liée à ce devis pour ce destinataire. Vérifiez-la.');
-        const known = new Set(before.map(row=>row.id));
         const activeClient = getClientIdFromUrl(window.location.href);
         if (activeClient && activeClient !== String(data.clientId)) throw Error('La fiche active a changé.');
+        const relevant = rows=>sameSubject(rows,config.titre,cleanEstimateId);
+        const candidates=relevant(before);
+        const local=relevant(taskRows(document));
+        const first=window.location.href;
+        if(candidates.length || local.length) {
+            // Si le POST a réussi mais que la navigation s'est arrêtée, ne jamais reposter.
+            const info=candidates.length===1 && matching(candidates[0]) && openTaskInfo(candidates[0]);
+            if (!data.statusOnlyAllowed || !info || !activeClient || local.length!==1 ||
+                local[0].id!==candidates[0].id || !matching(local[0]) || !openTaskInfo(local[0])) {
+                throw Error('Une tâche de même titre est déjà liée à ce devis. Vérifiez la ligne avant de continuer.');
+            }
+            if (!await reviewTask(data,cleanEstimateId,config,'',info)) {
+                throw Error('Aucune tâche créée. Reprise annulée.');
+            }
+            const check=relevant(await readTaskState(data.clientId,cleanEstimateId));
+            if (first!==window.location.href || check.length!==1 || check[0].id!==candidates[0].id ||
+                !matching(check[0]) || openTaskInfo(check[0])?.due!==info.due) {
+                throw Error('La tâche existante ou la fiche a changé. Aucun changement d’état effectué.');
+            }
+            return {alreadyDone:true, signature, existingTaskId:info.id};
+        }
+        if (saved) throw Error('Un envoi précédent reste à vérifier dans les tâches du devis. Aucun nouvel envoi.');
+        const known = new Set(before.map(row=>row.id));
 
         const body =
             new URLSearchParams();
@@ -1092,12 +1168,21 @@
         });
 
         const openedAt=window.location.href;
-        if (!await reviewTask(data,cleanEstimateId,config,body.get('task[recall_date]'))) {
+        const hour=await reviewTask(data,cleanEstimateId,config,body.get('task[recall_date]'));
+        if (!hour) {
             throw Error('Aucune tâche créée. Vérifiez le devis avant de poursuivre.');
         }
         if (window.location.href!==openedAt || body.get('task[recall_date]')!==formatDate(config.delai)) {
             throw Error('La page ou la date a changé depuis la préparation.');
         }
+        // Une autre fenêtre peut avoir créé la tâche pendant que la boîte était ouverte.
+        const current=await readTaskState(data.clientId,cleanEstimateId);
+        if(openedAt!==window.location.href || relevant(current).length ||
+            before.some(row=>!current.some(c=>c.id===row.id))) {
+            throw Error('Les tâches ou la fiche ont changé. Vérifiez avant de poursuivre.');
+        }
+        checkDue(body.get('task[recall_date]'),config.delai,hour);
+        body.append('task[recall_hour]',hour);
         if (sessionStorage.getItem(storageKey)) throw Error('Cette demande est déjà en cours.');
         sessionStorage.setItem(storageKey,'pending:'+Date.now());
         onRequestSent?.();
@@ -1136,7 +1221,7 @@
         // Une réponse HTTP 200 peut aussi être le formulaire avec une erreur.
         const after = await readTaskState(data.clientId,cleanEstimateId);
         const created = after.filter(row=>!known.has(row.id) && matching(row));
-        if (created.length!==1) throw Error('Création non confirmée. Vérifiez le destinataire et le devis dans la liste des tâches.');
+        if (created.length!==1 || relevant(after).length!==1) throw Error('Création non confirmée. Vérifiez le destinataire et le devis dans la liste des tâches.');
         sessionStorage
             .setItem(
                 storageKey,
@@ -1897,8 +1982,10 @@
             });
 
             stage = 'Création de la tâche';
-            await createTask(
+            const taskOutcome = await createTask(
                 {
+                    statusOnlyAllowed:true,
+                    nextState:link.textContent.trim().slice(0,60),
                     statusKey,
 
                     clientId,
@@ -1920,17 +2007,19 @@
             );
             taskConfirmed = true;
             stage = 'Ouverture du nouvel état';
+            if(new URL(link.href,window.location.origin).href!==url.href) throw Error('La destination a changé. Vérifiez le devis.');
+            if(taskOutcome.existingTaskId) log('Reprise avec la tâche existante', taskOutcome.existingTaskId);
 
             log(
                 `✅ Tâche créée. Lancement maintenant du changement d’état du devis ${estimateId}.`
             );
 
-            window.location.href =
-                link.href;
+            window.location.href = url.href;
 
         } catch (
             err
         ) {
+            if (!taskRequestSent && err.message.startsWith('Aucune tâche créée.')) return;
             error(
                 'Erreur changement d’état du devis :',
                 err
@@ -1942,7 +2031,6 @@
             let advice = 'Aucune demande de création de tâche envoyée.';
             if (taskConfirmed) advice = 'La tâche a déjà été enregistrée. Vérifiez le devis avant de reprendre.';
             else if (taskRequestSent) advice = 'La demande a été envoyée. Vérifiez les tâches du devis avant de réessayer pour éviter un doublon.';
-            if (!taskRequestSent && err.message.startsWith('Aucune tâche créée.')) return;
             alert(`Changement d’état interrompu.\n\n${stage} : ${err.message}\n\n${advice}`);
         }
     }
