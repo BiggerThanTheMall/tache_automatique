@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.6
+// @version      11.3.7
 // @description  Propose la tâche liée au devis avec son échéance et permet de reprendre un changement d’état sans recréer la tâche.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.6';
+    const VERSION = '11.3.7';
     const DEBUG = false;
 
     const CONFIG_ETATS = {
@@ -197,31 +197,17 @@
     }
 
     function getActiveUserInfo() {
-        const cookie =
-            document.cookie
-                .split('; ')
-                .find(
-                    row =>
-                        row.startsWith(
-                            'modulr_user='
-                        )
-                );
-
-        const login =
-            cookie
-                ? decodeURIComponent(
-                    cookie.substring(
-                        'modulr_user='.length
-                    )
-                )
-                : '';
-
-        const userId =
-            USER_ID_BY_LOGIN[
-                login
-            ]
-            ||
-            '';
+        const header = [...document.querySelectorAll('.connectedUser .app_header_user_name')];
+        const names = header.map(el=>exactUserId(el.textContent));
+        const loginValue=String(document.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('modulr_user='));
+        let login='';
+        try { login=decodeURIComponent(loginValue?.slice('modulr_user='.length)||'').trim().toLowerCase(); } catch {}
+        const legacy=Object.hasOwn(USER_ID_BY_LOGIN,login)?USER_ID_BY_LOGIN[login]:'';
+        // L’en-tête visible prime. Toute contradiction interdit une attribution de secours.
+        if(names.length && (!names.every(Boolean)||new Set(names).size!==1||(legacy&&legacy!==names[0]))){
+            throw Error('Compte connecté ambigu ou non reconnu. Vérifiez le destinataire dans ModulR.');
+        }
+        const userId=names[0]||legacy;
 
         return {
             userId,
@@ -921,7 +907,7 @@
         }
     }
 
-    // Pendant le pilote, une action explicite est requise avant toute écriture de tâche.
+    // Demander une confirmation avant toute création de tâche.
     function reviewTask(data, id, config, due, existing=null) {
         return new Promise(resolve => {
             if (document.getElementById('ltoa-task-review')) return resolve(false);
@@ -2351,7 +2337,7 @@
     function markReviewedActions() {
         for (const link of document.querySelectorAll('a[href*="estimates_update.php"][href*="status_key="]')) {
             if (!Object.hasOwn(CONFIG_ETATS,getParamFromUrl(link.href,'status_key'))) continue;
-            const hint='Tâche à confirmer · Pilote '+VERSION;
+            const hint='Tâche à confirmer · v'+VERSION;
             if (!(link.title || '').includes(hint)) link.title=[link.title,hint].filter(Boolean).join(' — ');
         }
     }
