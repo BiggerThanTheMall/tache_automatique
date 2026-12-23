@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.1
+// @version      11.3.2
 // @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.1';
+    const VERSION = '11.3.2';
     const DEBUG = true;
 
     const CONFIG_ETATS = {
@@ -196,12 +196,8 @@
                     window.location.origin
                 );
 
-            return (
-                url.searchParams.get('client_id') ||
-                url.searchParams.get('entity_id') ||
-                url.searchParams.get('id') ||
-                ''
-            );
+            return url.searchParams.get('client_id') ||
+                (url.pathname.endsWith('/clients_card.php') ? url.searchParams.get('id') || '' : '');
 
         } catch (_) {
             return '';
@@ -268,137 +264,32 @@
         );
     }
 
-    function getVisibleClientTaskButtonId(
-        root = document
-    ) {
-        const buttons =
-            Array.from(
-                root.querySelectorAll(
-                    'a.task_manage[id^="task:0:"][id*="entity_id:"]'
-                )
-            );
+    function getVisibleClientTaskButtonId(root = document) {
+        const links = [...root.querySelectorAll('a.task_manage[id^="task:0:"][id*="entity_id:"]')]
+            .filter(link => !link.closest('#related_clients,#clients_users_and_contacts,span.hidden,.client_association_sub_tab'));
+        const visible = links.filter(link => link.offsetParent !== null);
+        const ids = (visible.length ? visible : links).map(link =>
+            link.id.match(/^task:0:(?:entity_name|class_name):Client:entity_id:([1-9]\d*)(?::|$)/i)?.[1]).filter(Boolean);
+        if (new Set(ids).size > 1) throw Error('Plusieurs fiches client détectées. Création automatique suspendue.');
+        return ids[0] || '';
+    }
 
-        const preferred =
-            buttons.find(
-                btn =>
-                    btn.offsetParent !== null
-                    &&
-                    /entity_name:Client:entity_id:\d+/i
-                        .test(
-                            btn.id || ''
-                        )
-            )
-            ||
-            buttons.find(
-                btn =>
-                    /entity_name:Client:entity_id:\d+/i
-                        .test(
-                            btn.id || ''
-                        )
-            );
-
-        if (!preferred) {
-            return '';
-        }
-
-        const match =
-            (preferred.id || '')
-                .match(
-                    /entity_id:(\d+)/i
-                );
-
-        return match
-            ? match[1]
-            : '';
+    function verifiedClient(candidates) {
+        const valid = candidates.filter(([id]) => normalizeEstimateId(id));
+        if (new Set(valid.map(([id])=>String(id).trim())).size > 1) throw Error('Identifiants client contradictoires. Création automatique suspendue.');
+        return valid[0] || [];
     }
 
     function getClientIdFromFormDetailed(
         form
     ) {
-        const selectors = [
-            '[name="estimate[client_id]"]',
-            '[name="client_id"]'
-        ];
-
-        for (
-            const selector
-            of selectors
-        ) {
-            const field =
-                form.querySelector(
-                    selector
-                );
-
-            if (
-                field &&
-                field.value
-            ) {
-                return {
-                    clientId:
-                        String(
-                            field.value
-                        ),
-
-                    source:
-                        `formulaire ${selector}`
-                };
-            }
-        }
-
-        const taskButtonClientId =
-            getVisibleClientTaskButtonId(
-                document
-            );
-
-        if (
-            taskButtonClientId
-        ) {
-            return {
-                clientId:
-                    taskButtonClientId,
-
-                source:
-                    'bouton tâche visible de la fiche client'
-            };
-        }
-
-        const urlClientId =
-            getClientIdFromUrl(
-                window.location.href
-            );
-
-        if (
-            urlClientId
-        ) {
-            return {
-                clientId:
-                    urlClientId,
-
-                source:
-                    'URL de la fiche client'
-            };
-        }
-
-        const genericEntityField =
-            form.querySelector(
-                '[name="entity_id"]'
-            );
-
-        if (
-            genericEntityField &&
-            genericEntityField.value
-        ) {
-            return {
-                clientId:
-                    String(
-                        genericEntityField.value
-                    ),
-
-                source:
-                    'fallback formulaire [name="entity_id"]'
-            };
-        }
-
+        const [clientId,source] = verifiedClient([
+            [form.querySelector('[name="estimate[client_id]"]')?.value, 'client du devis'],
+            [form.querySelector('[name="client_id"]')?.value, 'client du formulaire'],
+            [getVisibleClientTaskButtonId(document),'bouton tâche de la fiche client'],
+            [getClientIdFromUrl(window.location.href),'URL de la fiche client']
+        ]);
+        if (clientId) return {clientId:String(clientId),source};
         return {
             clientId: '',
             source: 'introuvable'
@@ -2425,13 +2316,13 @@
             const clientField = estimateContainer?.querySelector('[name="estimate[client_id]"], [name="client_id"]');
             const candidates = [
                 [url.searchParams.get('client_id'), 'URL du changement d’état'],
-                [url.searchParams.get('entity_id'), 'URL du changement d’état'],
+                [url.searchParams.get('class_name') === 'Client' ? url.searchParams.get('entity_id') : '', 'URL du changement d’état'],
                 [clientField?.value, 'conteneur du devis'],
                 [getParamFromUrl(window.location.href, 'client_id'), 'URL de la fiche client'],
                 [getVisibleClientTaskButtonId(document), 'bouton tâche de la fiche client'],
                 [getClientIdFromUrl(window.location.href), 'URL de la fiche client']
             ];
-            const [clientId, clientSource] = candidates.find(([value]) => normalizeEstimateId(value)) || [];
+            const [clientId, clientSource] = verifiedClient(candidates);
 
             if (
                 !clientId
@@ -2595,10 +2486,14 @@
                 form
             );
 
-        const clientInfo =
-            getClientIdFromFormDetailed(
-                form
-            );
+        let clientInfo;
+        try {
+            clientInfo = getClientIdFromFormDetailed(form);
+        } catch (reason) {
+            isProcessing = false;
+            alert(reason.message);
+            return;
+        }
 
         const referentFromForm =
             getReferentUserIdFromFormDetailed(
