@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.4
+// @version      11.3.5
 // @description  Crée automatiquement une tâche liée au bon client, au bon devis et au bon référent lors de la création ou du changement d'état d'un devis.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.4';
+    const VERSION = '11.3.5';
     const DEBUG = false;
 
     const CONFIG_ETATS = {
@@ -888,6 +888,44 @@
         return taskRows(page.doc);
     }
 
+    // Pendant le pilote, une action explicite est requise avant toute écriture de tâche.
+    function reviewTask(data, id, config, due) {
+        return new Promise(resolve => {
+            if (document.getElementById('ltoa-task-review')) return resolve(false);
+            const dialog = document.createElement('dialog');
+            dialog.id = 'ltoa-task-review';
+            dialog.setAttribute('aria-labelledby','ltoa-task-review-title');
+            dialog.style.cssText='padding:22px;border:1px solid var(--mdr-color-border,#d2dae0);border-radius:var(--mdr-radius-lg,12px);max-width:min(440px,92vw);box-sizing:border-box;font:inherit;color:var(--mdr-color-text,#131f2e);background:var(--mdr-color-surface,#fff);box-shadow:0 12px 40px #131f2e30';
+            const title = document.createElement('h2');
+            title.id='ltoa-task-review-title';title.textContent='Vérifier la tâche proposée';
+            title.style.cssText='margin:0 0 12px;font-size:18px';
+            const info = document.createElement('p');
+            info.textContent='Fiche n° '+data.clientId+' · Devis n° '+id;
+            const subject=document.createElement('strong');subject.textContent=config.titre;
+            const detail=document.createElement('p');
+            detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+due;
+            const memo=document.createElement('p');memo.textContent=config.note;
+            const buttons=document.createElement('div');buttons.style.cssText='display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px';
+            const stop=document.createElement('button'), send=document.createElement('button');
+            stop.type=send.type='button';stop.className=send.className='ui_button';
+            stop.textContent='Annuler';stop.autofocus=true;send.textContent='Créer la tâche';
+            send.style.cssText='color:#fff;background:var(--mdr-color-primary,#516f83)';
+            let done=false;
+            const settle=accepted=>{
+                if(done)return;
+                done=true;dialog.remove();
+                resolve(accepted);
+            };
+            stop.onclick=()=>settle(false);
+            send.onclick=()=>settle(true);
+            dialog.addEventListener('cancel',e=>{e.preventDefault();settle(false)});
+            dialog.addEventListener('close',()=>settle(false));
+            buttons.append(stop,send);dialog.append(title,info,subject,detail,memo,buttons);
+            if(typeof dialog.showModal!=='function')return resolve(false);
+            document.body.append(dialog);dialog.showModal();
+        });
+    }
+
     async function createTask(data, estimateId, onRequestSent) {
         const config =
             CONFIG_ETATS[
@@ -942,6 +980,9 @@
         }
         const before = await readTaskState(data.clientId,cleanEstimateId);
         const matching = row => taskMatches(row, config.titre, data.userId, cleanEstimateId);
+        if (location.pathname.endsWith('/clients_card.php') && taskRows(document).length && !before.length) {
+            throw Error('Les tâches existantes sont absentes de la relecture. Création suspendue.');
+        }
         if (before.some(matching)) throw Error('Une tâche de même titre est déjà liée à ce devis pour ce destinataire. Vérifiez-la.');
         const known = new Set(before.map(row=>row.id));
         const activeClient = getClientIdFromUrl(window.location.href);
@@ -1050,6 +1091,13 @@
                 `user:${data.userId}`
         });
 
+        const openedAt=window.location.href;
+        if (!await reviewTask(data,cleanEstimateId,config,body.get('task[recall_date]'))) {
+            throw Error('Aucune tâche créée. Vérifiez le devis avant de poursuivre.');
+        }
+        if (window.location.href!==openedAt || body.get('task[recall_date]')!==formatDate(config.delai)) {
+            throw Error('La page ou la date a changé depuis la préparation.');
+        }
         if (sessionStorage.getItem(storageKey)) throw Error('Cette demande est déjà en cours.');
         sessionStorage.setItem(storageKey,'pending:'+Date.now());
         onRequestSent?.();
@@ -1894,6 +1942,7 @@
             let advice = 'Aucune demande de création de tâche envoyée.';
             if (taskConfirmed) advice = 'La tâche a déjà été enregistrée. Vérifiez le devis avant de reprendre.';
             else if (taskRequestSent) advice = 'La demande a été envoyée. Vérifiez les tâches du devis avant de réessayer pour éviter un doublon.';
+            if (!taskRequestSent && err.message.startsWith('Aucune tâche créée.')) return;
             alert(`Changement d’état interrompu.\n\n${stage} : ${err.message}\n\n${advice}`);
         }
     }
@@ -2210,6 +2259,16 @@
             );
         }
     }
+
+    function markReviewedActions() {
+        for (const link of document.querySelectorAll('a[href*="estimates_update.php"][href*="status_key="]')) {
+            if (!Object.hasOwn(CONFIG_ETATS,getParamFromUrl(link.href,'status_key'))) continue;
+            const hint='Tâche à confirmer · Pilote '+VERSION;
+            if (!(link.title || '').includes(hint)) link.title=[link.title,hint].filter(Boolean).join(' — ');
+        }
+    }
+    if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',markReviewedActions,{once:true});
+    else markReviewedActions();
 
     document.addEventListener(
         'click',
