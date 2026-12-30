@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Creation Tâche Automatique Changement Etat Devis
 // @namespace    https://github.com/BiggerThanTheMall
-// @version      11.3.7
-// @description  Propose la tâche liée au devis avec son échéance et permet de reprendre un changement d’état sans recréer la tâche.
+// @version      11.3.8
+// @description  Crée automatiquement la tâche liée au devis et permet de reprendre un changement d’état sans doublon.
 // @author       BiggerThanTheMall
 // @match        https://courtage.modulr.fr/*
 // @icon         https://courtage.modulr.fr/images/favicons/favicon-32x32.png
@@ -14,7 +14,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '11.3.7';
+    const VERSION = '11.3.8';
     const DEBUG = false;
 
     const CONFIG_ETATS = {
@@ -907,8 +907,8 @@
         }
     }
 
-    // Demander une confirmation avant toute création de tâche.
-    function reviewTask(data, id, config, due, existing=null) {
+    // Confirmer uniquement la reprise avec une tâche déjà créée.
+    function confirmStatusOnly(data, id, config, existing) {
         return new Promise(resolve => {
             if (document.getElementById('ltoa-task-review')) return resolve(false);
             const dialog = document.createElement('dialog');
@@ -916,31 +916,21 @@
             dialog.setAttribute('aria-labelledby','ltoa-task-review-title');
             dialog.style.cssText='padding:22px;border:1px solid var(--mdr-color-border,#d2dae0);border-radius:var(--mdr-radius-lg,12px);max-width:min(440px,92vw);box-sizing:border-box;font:inherit;color:var(--mdr-color-text,#131f2e);background:var(--mdr-color-surface,#fff);box-shadow:0 12px 40px #131f2e30';
             const title = document.createElement('h2');
-            title.id='ltoa-task-review-title';title.textContent='Vérifier la tâche proposée';
+            title.id='ltoa-task-review-title';
             title.style.cssText='margin:0 0 12px;font-size:18px';
             const info = document.createElement('p');
             info.textContent='Fiche n° '+data.clientId+' · Devis n° '+id;
             const subject=document.createElement('strong');subject.textContent=config.titre;
             const detail=document.createElement('p');
-            detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+due;
-            const memo=document.createElement('p');memo.textContent=config.note;
+            const memo=document.createElement('p');
             if (data.nextState) info.textContent+=' · '+data.nextState;
-            const label=document.createElement('label');
-            const time=document.createElement('input');
-            if (existing) {
-                title.textContent='Tâche n° '+existing.id+' déjà liée au devis';
-                detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+existing.due+' · À faire';
-                memo.textContent='Seul l’état du devis sera modifié. La tâche existante sera conservée.';
-            } else {
-                label.textContent='Heure prévue ';
-                time.type='time';time.required=true;time.value=suggestedHour(config.delai);
-                time.style.cssText='font:inherit;padding:5px 8px;border:1px solid var(--mdr-color-border,#d2dae0);border-radius:6px';
-                label.append(time);
-            }
+            title.textContent='Tâche n° '+existing.id+' déjà liée au devis';
+            detail.textContent=USER_NAME_BY_ID[data.userId]+' · '+existing.due+' · À faire';
+            memo.textContent='Seul l’état du devis sera modifié. La tâche existante sera conservée.';
             const buttons=document.createElement('div');buttons.style.cssText='display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px';
             const stop=document.createElement('button'), send=document.createElement('button');
             stop.type=send.type='button';stop.className=send.className='ui_button';
-            stop.textContent='Annuler';stop.autofocus=true;send.textContent=existing?'Changer uniquement l’état':'Créer la tâche';
+            stop.textContent='Annuler';stop.autofocus=true;send.textContent='Changer uniquement l’état';
             send.style.cssText='color:#fff;background:var(--mdr-color-primary,#516f83)';
             let done=false;
             const settle=accepted=>{
@@ -949,18 +939,10 @@
                 resolve(accepted);
             };
             stop.onclick=()=>settle(false);
-            send.onclick=()=>{
-                if(!existing) {
-                    try { checkDue(due,config.delai,time.value); }
-                    catch (e) { time.setCustomValidity(e.message);time.reportValidity();return; }
-                }
-                settle(existing ? true : time.value);
-            };
-            time.oninput=()=>time.setCustomValidity('');
+            send.onclick=()=>settle(true);
             dialog.addEventListener('cancel',e=>{e.preventDefault();settle(false)});
             dialog.addEventListener('close',()=>settle(false));
             buttons.append(stop,send);dialog.append(title,info,subject,detail);
-            if(!existing)dialog.append(label);
             dialog.append(memo,buttons);
             if(typeof dialog.showModal!=='function')return resolve(false);
             document.body.append(dialog);dialog.showModal();
@@ -1037,7 +1019,7 @@
                 local[0].id!==candidates[0].id || !matching(local[0]) || !openTaskInfo(local[0])) {
                 throw Error('Une tâche de même titre est déjà liée à ce devis. Vérifiez la ligne avant de continuer.');
             }
-            if (!await reviewTask(data,cleanEstimateId,config,'',info)) {
+            if (!await confirmStatusOnly(data,cleanEstimateId,config,info)) {
                 throw Error('Aucune tâche créée. Reprise annulée.');
             }
             const check=relevant(await readTaskState(data.clientId,cleanEstimateId));
@@ -1154,14 +1136,11 @@
         });
 
         const openedAt=window.location.href;
-        const hour=await reviewTask(data,cleanEstimateId,config,body.get('task[recall_date]'));
-        if (!hour) {
-            throw Error('Aucune tâche créée. Vérifiez le devis avant de poursuivre.');
-        }
+        const hour=suggestedHour(config.delai);
         if (window.location.href!==openedAt || body.get('task[recall_date]')!==formatDate(config.delai)) {
             throw Error('La page ou la date a changé depuis la préparation.');
         }
-        // Une autre fenêtre peut avoir créé la tâche pendant que la boîte était ouverte.
+        // Revérifier les tâches juste avant l’envoi pour détecter les créations concurrentes.
         const current=await readTaskState(data.clientId,cleanEstimateId);
         if(openedAt!==window.location.href || relevant(current).length ||
             before.some(row=>!current.some(c=>c.id===row.id))) {
@@ -2334,15 +2313,15 @@
         }
     }
 
-    function markReviewedActions() {
+    function markAutomaticActions() {
         for (const link of document.querySelectorAll('a[href*="estimates_update.php"][href*="status_key="]')) {
             if (!Object.hasOwn(CONFIG_ETATS,getParamFromUrl(link.href,'status_key'))) continue;
-            const hint='Tâche à confirmer · v'+VERSION;
+            const hint='Tâche automatique · v'+VERSION;
             if (!(link.title || '').includes(hint)) link.title=[link.title,hint].filter(Boolean).join(' — ');
         }
     }
-    if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',markReviewedActions,{once:true});
-    else markReviewedActions();
+    if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',markAutomaticActions,{once:true});
+    else markAutomaticActions();
 
     document.addEventListener(
         'click',
